@@ -17,19 +17,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,9 +46,7 @@ import com.example.shindenpocket.data.SeasonAnime
 import com.example.shindenpocket.data.SeasonSeriesApi
 import com.example.shindenpocket.data.SeasonSeriesInfo
 import com.example.shindenpocket.data.ShindenEpisodesApi
-import com.example.shindenpocket.data.ShindenWatchedApi
-import com.example.shindenpocket.data.EpisodeSource
-import com.example.shindenpocket.data.EpisodeSourcesApi
+import com.example.shindenpocket.data.ShindenAuth
 import com.example.shindenpocket.data.PlaybackPreferences
 import com.example.shindenpocket.data.OfflineLibraryStore
 import com.example.shindenpocket.data.TrackedEpisode
@@ -59,23 +55,6 @@ import com.example.shindenpocket.ui.theme.PocketPalette
 import com.example.shindenpocket.ui.theme.PocketRadius
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-
-/** Przy zmianie odcinka pyta o opuszczany, a przy zamknięciu o bieżący; nigdy nie zapisuje automatycznie. */
-private enum class PlayerExitAction { NEXT, CLOSE }
-
-private data class WatchDecision(
-    val episodeId: Int,
-    val episodeNumber: String,
-    val action: PlayerExitAction
-)
-
-private data class PlayerSession(
-    val episodeId: Int,
-    val episodeUrl: String,
-    val episodeNumber: String,
-    val sources: List<EpisodeSource>,
-    val selectedIndex: Int
-)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -95,26 +74,22 @@ fun AnimeDetails(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val session by ShindenAuth.playbackSessionVersion.collectAsState()
     var tab by rememberSaveable(anime.id) { mutableIntStateOf(if (continueOnOpen || initialEpisodeId != null) 1 else 0) }
     var filter by rememberSaveable(anime.id) { mutableIntStateOf(0) }
     var sortDescending by rememberSaveable(anime.id) { mutableStateOf(false) }
-    var result by remember(anime.id, userId) { mutableStateOf<TrackedEpisodesResult?>(null) }
-    var fetching by remember(anime.id, userId) { mutableStateOf(false) }
-    var fetchError by remember(anime.id, userId) { mutableStateOf<String?>(null) }
+    var result by remember(anime.id, userId, session) { mutableStateOf<TrackedEpisodesResult?>(null) }
+    var fetching by remember(anime.id, userId, session) { mutableStateOf(false) }
+    var fetchError by remember(anime.id, userId, session) { mutableStateOf<String?>(null) }
     var refresh by remember(anime.id, userId) { mutableIntStateOf(0) }
-    var lastLoadedRefresh by remember(anime.id, userId) { mutableIntStateOf(-1) }
-    var selectedEpisodeId by remember(anime.id, userId) { mutableStateOf<Int?>(null) }
-    var savingEpisodeId by remember(anime.id, userId) { mutableStateOf<Int?>(null) }
-    var watchSaveError by remember(anime.id, userId) { mutableStateOf<String?>(null) }
-    var watchSaveNotice by remember(anime.id, userId) { mutableStateOf<String?>(null) }
-    var playback by remember(anime.id, userId) { mutableStateOf<PlayerSession?>(null) }
-    var movingEpisode by remember(anime.id, userId) { mutableStateOf(false) }
-    var watchDecision by remember(anime.id, userId) { mutableStateOf<WatchDecision?>(null) }
-    var decisionSaving by remember(anime.id, userId) { mutableStateOf(false) }
-    var decisionError by remember(anime.id, userId) { mutableStateOf<String?>(null) }
+    var lastLoadedRefresh by remember(anime.id, userId, session) { mutableIntStateOf(-1) }
+    var selectedEpisodeId by remember(anime.id, userId, session) { mutableStateOf<Int?>(null) }
+    var savingEpisodeId by remember(anime.id, userId, session) { mutableStateOf<Int?>(null) }
+    var watchSaveError by remember(anime.id, userId, session) { mutableStateOf<String?>(null) }
+    var watchSaveNotice by remember(anime.id, userId, session) { mutableStateOf<String?>(null) }
     var continueHandled by remember(anime.id, userId) { mutableStateOf(false) }
     var continueNotice by remember(anime.id, userId) { mutableStateOf<String?>(null) }
-    var showingCachedEpisodes by remember(anime.id, userId) { mutableStateOf(false) }
+    var showingCachedEpisodes by remember(anime.id, userId, session) { mutableStateOf(false) }
     var seriesInfo by remember(anime.id) { mutableStateOf<SeasonSeriesInfo?>(null) }
     var infoLoading by remember(anime.id) { mutableStateOf(false) }
 
@@ -140,7 +115,7 @@ fun AnimeDetails(
 
     // Katalog jest pobierany dopiero po otwarciu zakładki „Odcinki” i nie zmienia historii premier.
     
-    LaunchedEffect(anime.id, userId, tab, refresh) {
+    LaunchedEffect(anime.id, userId, session, tab, refresh, offlineMode) {
         if (tab != 1 || userId == null || lastLoadedRefresh == refresh) return@LaunchedEffect
         fetching = true
         fetchError = null
@@ -175,9 +150,9 @@ fun AnimeDetails(
         }
     }
 
-    val episodes = result?.items.orEmpty().sortedWith(
+    val episodes = remember(result) { result?.items.orEmpty().sortedWith(
         compareBy({ it.number.toDoubleOrNull() ?: Double.MAX_VALUE }, { it.episodeId })
-    )
+    ) }
     val filteredEpisodes = episodes.filter {
         when (filter) {
             1 -> it.hasOnlineVersion == true
@@ -210,44 +185,39 @@ fun AnimeDetails(
         ?: result?.items?.size?.takeIf { it > 0 }
     val effectiveWatched = result?.watched ?: anime.watched
 
-    // Nie wysyłamy POST, zanim nie zweryfikujemy obecnego statusu na serwerze.
-    // Ten sam kod obsługuje przycisk w panelu i potwierdzenie po oglądaniu.
+    val canWriteWatched = anime.isInUserLibrary && !offlineMode && !showingCachedEpisodes &&
+        !fetching && savingEpisodeId == null
+    val playableEpisodes = remember(episodes) { episodes.mapNotNull(TrackedEpisode::playbackEpisode) }
+    val playback = rememberPlaybackController(
+        titleId = anime.id, title = anime.title, userId = userId, offline = offlineMode,
+        episodes = playableEpisodes, canWriteWatched = canWriteWatched,
+        onOpened = onPlaybackOpened,
+        onWatchedResult = { fresh, confirmed ->
+            result = fresh
+            showingCachedEpisodes = false
+            if (confirmed) onWatchedChanged()
+        }
+    )
+
     fun syncWatched(episode: TrackedEpisode, wantWatched: Boolean) {
         val account = userId ?: return
-        if (offlineMode || savingEpisodeId != null || fetching) return
+        if (!canWriteWatched) return
         val id = episode.episodeId
-        val watchedBefore = episode.watched
         watchSaveError = null
         watchSaveNotice = null
         savingEpisodeId = id
         scope.launch {
             try {
-                ShindenWatchedApi.setWatched(
-                    titleId = anime.id,
-                    userId = account,
-                    episodeId = id,
-                    wasWatched = watchedBefore,
-                    wantWatched = wantWatched
-                )
-                try {
-                    val refreshed = ShindenEpisodesApi.fetchTrackedEpisodes(anime.id, account)
-                    result = refreshed
-                    try { OfflineLibraryStore.saveEpisodes(context, account, anime.id, refreshed) }
-                    catch (e: CancellationException) { throw e }
-                    catch (_: Exception) { /* Zapis na serwerze jest ważniejszy niż cache */ }
-                    if (refreshed.items.firstOrNull { it.episodeId == id }?.watched == wantWatched) {
-                        watchSaveNotice = "Zsynchronizowano z Shinden."
-                        onWatchedChanged()
-                    } else {
-                        watchSaveError = "Shinden przyjął zapis, ale katalog jeszcze nie potwierdza " +
-                            "zmiany. Odśwież listę przed ponowieniem."
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    watchSaveError = "Zapis wysłany. Nie udało się potwierdzić nowego statusu. " +
-                        "Odśwież listę przed ponowieniem."
+                val confirmed = syncPlaybackWatched(
+                    context, account, anime.id, id, episode.watched, wantWatched, session
+                ) { fresh, _ ->
+                    result = fresh
+                    showingCachedEpisodes = false
                 }
+                if (confirmed) {
+                    watchSaveNotice = "Zsynchronizowano z Shinden."
+                    onWatchedChanged()
+                } else watchSaveError = "Nie potwierdzono zapisu na Shinden. Odśwież listę przed ponowieniem."
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -258,178 +228,16 @@ fun AnimeDetails(
         }
     }
 
-    fun openPlayer(
-        episode: TrackedEpisode,
-        sources: List<EpisodeSource>,
-        sourceIndex: Int,
-    ) {
-        if (offlineMode || userId == null || sources.isEmpty() || episode.detailUrl == null) return
-        val index = sourceIndex.coerceIn(0, sources.lastIndex)
-        playback = PlayerSession(episode.episodeId, episode.detailUrl, episode.number, sources, index)
-        PlaybackPreferences.saveService(context, userId, anime.id, sources[index].service)
-        PlaybackPreferences.saveOpened(
-            context, userId, anime.id, episode.episodeId,
-            episodeNumber = episode.number, service = sources[index].service
-        )
-        onPlaybackOpened()
-        selectedEpisodeId = null
-    }
-
-    // Kolejność z katalogu; pomijamy odcinki bez potwierdzonej wersji online.
-    val playableEpisodes = episodes.filter { it.hasOnlineVersion == true && it.detailUrl != null }
-
-    fun navigateInPlayer(direction: Int) {
-        val current = playback ?: return
-        val account = userId ?: return
-        if (offlineMode || movingEpisode) return
-        val currentPosition = playableEpisodes.indexOfFirst { it.episodeId == current.episodeId }
-        val target = playableEpisodes.getOrNull(currentPosition + direction) ?: return
-        movingEpisode = true
-        scope.launch {
-            try {
-                val fetchedSources = EpisodeSourcesApi.fetch(
-                    target.detailUrl!!, anime.id, target.episodeId, account
-                )
-                if (fetchedSources.isEmpty()) {
-                    Toast.makeText(context, "Brak źródeł następnego odcinka", Toast.LENGTH_SHORT).show()
-                } else {
-                    val preferred = PlaybackPreferences.preferredService(context, account, anime.id)
-                    val matching = fetchedSources.indexOfFirst { it.service.equals(preferred, true) }
-                    openPlayer(
-                        target, fetchedSources, if (matching >= 0) matching else 0
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Toast.makeText(context,
-                    "Nie udało się zmienić odcinka: ${e.message.orEmpty()}", Toast.LENGTH_LONG).show()
-            } finally {
-                movingEpisode = false
-            }
-        }
-    }
-
-    fun performExitAction(action: PlayerExitAction) {
-        when (action) {
-            PlayerExitAction.NEXT -> navigateInPlayer(1)
-            PlayerExitAction.CLOSE -> playback = null
-        }
-    }
-
-    fun askBeforeLeaving(action: PlayerExitAction) {
-        val current = playback ?: return
-        if (watchDecision != null || decisionSaving || movingEpisode) return
-        val episode = episodes.firstOrNull { it.episodeId == current.episodeId }
-        val shouldAsk = userId != null && when (action) {
-            PlayerExitAction.NEXT -> PlaybackPreferences.askOnNext(context, userId)
-            PlayerExitAction.CLOSE -> PlaybackPreferences.askOnClose(context, userId)
-        }
-        if (!shouldAsk) { performExitAction(action); return }
-        // Pytanie o obejrzenie wymaga bieżącego statusu z katalogu; nie zgadujemy brakujących danych.
-        
-        if (userId == null || episode == null || episode.watched) {
-            performExitAction(action)
-            return
-        }
-        watchSaveError = null
-        watchSaveNotice = null
-        decisionError = null
-        watchDecision = WatchDecision(episode.episodeId, episode.number, action)
-    }
-
-    fun saveDecisionAndContinue(decision: WatchDecision) {
-        val account = userId ?: return
-        if (offlineMode || decisionSaving || savingEpisodeId != null || fetching || decisionError != null) return
-        if (watchDecision != decision) return
-        val current = result?.items?.firstOrNull { it.episodeId == decision.episodeId } ?: return
-        if (current.watched) {
-            watchDecision = null
-            performExitAction(decision.action)
-            return
-        }
-        decisionSaving = true
-        decisionError = null
-        scope.launch {
-            try {
-                // Bezpośrednio przed POST stan strony Shinden jest sprawdzany ponownie.
-                ShindenWatchedApi.setWatched(
-                    titleId = anime.id,
-                    userId = account,
-                    episodeId = decision.episodeId,
-                    wasWatched = false,
-                    wantWatched = true
-                )
-                // Po zapisie odświeżamy katalog, aby potwierdzić stan serwera.
-                val refreshed = ShindenEpisodesApi.fetchTrackedEpisodes(anime.id, account)
-                result = refreshed
-                try { OfflineLibraryStore.saveEpisodes(context, account, anime.id, refreshed) }
-                catch (e: CancellationException) { throw e }
-                catch (_: Exception) { /* Nie blokuj nawigacji po udanym zapisie */ }
-                if (refreshed.items.firstOrNull { it.episodeId == decision.episodeId }?.watched != true) {
-                    throw IllegalStateException(
-                        "Nie udało się potwierdzić statusu na Shinden. " +
-                            "Odśwież listę przed kolejną próbą."
-                    )
-                }
-                watchSaveNotice = "Odcinek ${decision.episodeNumber} oznaczono jako obejrzany."
-                onWatchedChanged()
-                watchDecision = null
-                performExitAction(decision.action)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Po błędzie sieci nie ponawiamy automatycznie POST, który mógł dotrzeć do serwera.
-                
-                decisionError = "Nie udało się potwierdzić synchronizacji. Odśwież listę przed ponowieniem."
-                watchSaveError = "Zapis jest niepotwierdzony. Odśwież listę odcinków przed ponowieniem."
-            } finally {
-                decisionSaving = false
-            }
-        }
-    }
-
-    // Przycisk „Kontynuuj” pobiera katalog i źródła; samo wejście w szczegóły nie otwiera playera.
-    
-    LaunchedEffect(anime.id, userId, continueOnOpen, lastLoadedRefresh, result, refresh) {
+    LaunchedEffect(playback, continueOnOpen, lastLoadedRefresh, result, refresh) {
         val account = userId ?: return@LaunchedEffect
         if (offlineMode || !continueOnOpen || continueHandled || lastLoadedRefresh != refresh) return@LaunchedEffect
         continueHandled = true
-        val lastOpened = PlaybackPreferences.lastEpisode(context, account, anime.id)
-        val sameUnwatched = playableEpisodes.firstOrNull {
-            it.episodeId == lastOpened && !it.watched
-        }
-        val afterLast = playableEpisodes.indexOfFirst { it.episodeId == lastOpened }
-        val nextUnwatched = playableEpisodes.drop(if (afterLast >= 0) afterLast + 1 else 0)
-            .firstOrNull { !it.watched }
-        val target = sameUnwatched ?: nextUnwatched
-            ?: playableEpisodes.firstOrNull { !it.watched }
-        if (target == null) {
+        playback.updateCatalog(playableEpisodes, canWriteWatched)
+        if (!playback.resume(PlaybackPreferences.lastEpisode(context, account, anime.id))) {
             continueNotice = "Nie ma aktualnie nieobejrzanego odcinka z wersją online."
-            return@LaunchedEffect
-        }
-        try {
-            val fetchedSources = EpisodeSourcesApi.fetch(
-                target.detailUrl!!, anime.id, target.episodeId, account
-            )
-            if (fetchedSources.isNotEmpty()) {
-                val preferred = PlaybackPreferences.preferredService(context, account, anime.id)
-                val matching = fetchedSources.indexOfFirst { it.service.equals(preferred, true) }
-                openPlayer(target, fetchedSources, if (matching >= 0) matching else 0)
-            } else {
-                selectedEpisodeId = target.episodeId
-                continueNotice = "Nie znaleziono źródeł. Wybierz je w panelu odcinka."
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            selectedEpisodeId = target.episodeId
-            continueNotice = "Nie udało się uruchomić źródła. Wybierz je ręcznie."
         }
     }
 
-    
-    
     val scheme = MaterialTheme.colorScheme
     val airingLabel = when (anime.status.trim().lowercase()) {
         "currently airing" -> "W emisji"
@@ -667,14 +475,13 @@ fun AnimeDetails(
                             languages = selectedEpisode.languageLabels,
                             watched = selectedEpisode.watched
                         )
-                        if (userId != null && !offlineMode) {
+                        if (userId != null && !offlineMode && anime.isInUserLibrary) {
                             val saving = savingEpisodeId == selectedEpisode.episodeId
                             Surface(
                                 onClick = {
-                                    if (savingEpisodeId == null && !fetching) {
-                                        syncWatched(selectedEpisode, !selectedEpisode.watched)
-                                    }
+                                    syncWatched(selectedEpisode, !selectedEpisode.watched)
                                 },
+                                enabled = canWriteWatched,
                                 modifier = Modifier.fillMaxWidth(),
                                 color = if (selectedEpisode.watched) PocketPalette.surface
                                 else PocketPalette.primaryContainer,
@@ -729,9 +536,13 @@ fun AnimeDetails(
                         if (userId != null && !offlineMode) {
                             EpisodeSourcesSection(
                                 episode = selectedEpisode,
-                                titleId = anime.id,
-                                userId = userId,
-                                onPlay = { sources, index -> openPlayer(selectedEpisode, sources, index) }
+                                controller = playback,
+                                onPlay = { sources, index ->
+                                    selectedEpisode.playbackEpisode()?.let {
+                                        playback.open(it, sources, index)
+                                        selectedEpisodeId = null
+                                    }
+                                }
                             )
                         }
                         if (selectedEpisode.detailUrl != null && !offlineMode) {
@@ -763,110 +574,20 @@ fun AnimeDetails(
                                 )
                             }
                         }
-                        Text(
-                            "Przy przejściu do następnego odcinka aplikacja zapyta " +
-                                "o poprzedni, a przy zamknięciu — o ostatni. " +
-                                "Zapis wymaga Twojego potwierdzenia.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = PocketPalette.onSurfaceVariant
-                        )
+                        if (anime.isInUserLibrary) {
+                            Text(
+                                "Aplikacja pyta o status obejrzenia zgodnie z ustawieniami odtwarzania. " +
+                                    "Zapis wymaga Twojego potwierdzenia.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = PocketPalette.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
         }
     }
 
-    val currentPlayback = playback
-    if (currentPlayback != null) {
-        val currentIndex = playableEpisodes.indexOfFirst {
-            it.episodeId == currentPlayback.episodeId
-        }
-        EpisodePlayerDialog(
-            userId = userId,
-            source = currentPlayback.sources[currentPlayback.selectedIndex],
-            sourceIndex = currentPlayback.selectedIndex,
-            episodeUrl = currentPlayback.episodeUrl,
-            episodeNumber = currentPlayback.episodeNumber,
-            sources = currentPlayback.sources,
-            onSourceChange = { index ->
-                if (index in currentPlayback.sources.indices) {
-                    playback = currentPlayback.copy(selectedIndex = index)
-                    userId?.let {
-                        PlaybackPreferences.saveService(context, it, anime.id, currentPlayback.sources[index].service)
-                    }
-                }
-            },
-            onPreviousEpisode = if (currentIndex > 0) ({ navigateInPlayer(-1) }) else null,
-            onNextEpisode = if (currentIndex >= 0 && currentIndex < playableEpisodes.lastIndex)
-                ({ askBeforeLeaving(PlayerExitAction.NEXT) }) else null,
-            movingEpisode = movingEpisode,
-            onDismiss = { askBeforeLeaving(PlayerExitAction.CLOSE) }
-        )
-    }
-
-    val decision = watchDecision
-    if (decision != null) {
-        AlertDialog(
-            onDismissRequest = {
-                if (!decisionSaving) {
-                    // Dotknięcie poza oknem lub Wstecz wraca do filmu zamiast zamknąć player.
-                    watchDecision = null
-                    decisionError = null
-                }
-            },
-            title = { Text("Odcinek ${decision.episodeNumber} — obejrzany?") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        if (decision.action == PlayerExitAction.NEXT)
-                            "Czy oznaczyć ten odcinek jako obejrzany na Shinden przed przejściem do następnego?"
-                        else
-                            "Czy oznaczyć ten odcinek jako obejrzany na Shinden przed zamknięciem odtwarzacza?"
-                    )
-                    Text(
-                        "Samo uruchomienie filmu niczego nie zapisuje.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    if (decisionSaving) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        Text("Synchronizuję z Shinden…", style = MaterialTheme.typography.bodySmall)
-                    }
-                    decisionError?.let { error ->
-                        PocketMessage(error, type = PocketMessageType.ERROR)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !decisionSaving && decisionError == null &&
-                        savingEpisodeId == null && !fetching && userId != null,
-                    onClick = { saveDecisionAndContinue(decision) }
-                ) {
-                    Text(if (decision.action == PlayerExitAction.NEXT)
-                        "Oznacz i dalej" else "Oznacz i zamknij")
-                }
-            },
-            dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    TextButton(
-                        enabled = !decisionSaving,
-                        onClick = {
-                            watchDecision = null
-                            decisionError = null
-                        }
-                    ) { Text("Zostań") }
-                    TextButton(
-                        enabled = !decisionSaving,
-                        onClick = {
-                            watchDecision = null
-                            decisionError = null
-                            performExitAction(decision.action)
-                        }
-                    ) { Text("Nie teraz") }
-                }
-            }
-        )
-    }
+    PlaybackHost(playback)
 }
 

@@ -25,8 +25,8 @@ internal val adHosts: List<String> = listOf(
     // Reklamy i sondy blokady reklam osadzane bezpośrednio na stronie odcinka Shindena.
     "spolecznosci.net", "reklama.shinden.eu", "jenonaw.com", "velocecdn.com",
     "visariomedia.com", "gmyyuqkubaycjc.com", "dxuyhdxnr.com", "llvpn.com",
-    // Skrypt, który podmienia dokument odtwarzacza na stronę przekierowania (meta refresh).
-    "aqpkokeeyyncfl.com"
+    // Redirect scripts replace the episode document with a meta refresh.
+    "aqpkokeeyyncfl.com", "laybiaxaway.com", "hkgcizurkf.com"
 )
 
 private val adHostSet: Set<String> = adHosts.toHashSet()

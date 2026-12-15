@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -22,12 +23,16 @@ data class EpisodeSource(
     val languages: List<String>,
     val addedAt: String?,
     // Identyfikator playera pochodzi z JSON albo z atrybutu `data-episode` układu tabeli.
-    val playerId: String? = null
+    val playerId: String? = null,
+    // Rozdzielone metadane z JSON; stary układ tabeli ich nie podaje, więc zostają puste.
+    val audioLanguages: List<String> = emptyList(),
+    val subtitleLanguages: List<String> = emptyList()
 )
 
 object EpisodeSourcesApi {
     private const val HOST = "shinden.pl"
     private const val MAX_HTML_CHARS = 3_000_000
+    private val ONLINE_ID = Regex("[0-9]{1,16}")
 
     suspend fun fetch(detailUrl: String, titleId: Int, episodeId: Int, userId: Int): List<EpisodeSource> =
         withContext(Dispatchers.IO) {
@@ -75,8 +80,15 @@ object EpisodeSourcesApi {
             val quality = headers.indexOfFirst { it.contains("jakosc") || it.contains("quality") }
             val added = headers.indexOfFirst { it.contains("dodano") || it.contains("added") }
             val watch = headers.indexOfFirst { it.contains("ogladaj") || it.contains("watch") }
+            val audio = headers.indexOfFirst {
+                it.contains("audio") || it.contains("dzwiek") ||
+                    it.contains("dubbing") || it.contains("lektor")
+            }
+            val subtitles = headers.indexOfFirst {
+                it.contains("napis") || it.contains("subtitle") || it == "sub"
+            }
             if (service < 0 || (quality < 0 && added < 0 && watch < 0)) null
-            else SourceTable(table, service, quality, added, watch)
+            else SourceTable(table, service, quality, added, watch, audio, subtitles)
         }
 
         val sourceTable = candidates.firstOrNull()
@@ -101,26 +113,34 @@ object EpisodeSourcesApi {
             val addedAt = cells.getOrNull(sourceTable.addedColumn)
                 ?.text()?.trim()?.takeIf { it.isNotEmpty() }
 
-            val langs = row.select(".flag-icon, [class*=flag-icon], img[alt][class*=flag], [data-original-title][class*=flag]")
-                .mapNotNull { flag ->
-                    val title = flag.attr("title").ifBlank { flag.attr("data-original-title") }
-                        .ifBlank { flag.attr("alt") }.trim()
-                    title.ifBlank { languageFromClass(flag.className()).orEmpty() }
-                }.filter { it.isNotBlank() }.distinct()
+            val audio = flagLanguages(cells.getOrNull(sourceTable.audioColumn))
+            val subtitles = flagLanguages(cells.getOrNull(sourceTable.subtitleColumn))
+            val roleLanguages = audio.isNotEmpty() || subtitles.isNotEmpty()
+            // Tabela bez kolumn audio/napisów pozostaje przy jednej ogólnej liście języków.
+            val langs = if (roleLanguages) (audio + subtitles).distinct() else flagLanguages(row)
 
-            val playerId = row.select("[data-episode]")
-                .mapNotNull { button ->
-                    try {
-                        JSONObject(button.attr("data-episode"))
-                            .optString("online_id")
-                            .takeIf { it.matches(Regex("[0-9]{1,16}")) }
-                    } catch (_: Exception) { null }
-                }.firstOrNull()
+            val playerId = parsePlayerId(row)
 
-            sources.add(EpisodeSource(service, quality, langs, addedAt, playerId))
+            sources.add(EpisodeSource(
+                service = service,
+                quality = quality,
+                languages = langs,
+                addedAt = addedAt,
+                playerId = playerId,
+                audioLanguages = if (roleLanguages) audio else emptyList(),
+                subtitleLanguages = if (roleLanguages) subtitles else emptyList()
+            ))
         }
         return sources
     }
+
+    private fun flagLanguages(element: Element?): List<String> =
+        element?.select(".flag-icon, [class*=flag-icon], img[alt][class*=flag], [data-original-title][class*=flag]")
+            ?.mapNotNull { flag ->
+                val title = flag.attr("title").ifBlank { flag.attr("data-original-title") }
+                    .ifBlank { flag.attr("alt") }.trim()
+                title.ifBlank { languageFromClass(flag.className()).orEmpty() }
+            }?.filter { it.isNotBlank() }?.distinct().orEmpty()
 
     /** Odczytuje JSON z `script#episode-players-data`; zwraca `null`, gdy skryptu nie ma. */
     private fun parseEmbeddedPlayers(doc: org.jsoup.nodes.Document): List<EpisodeSource>? {
@@ -133,20 +153,60 @@ object EpisodeSourcesApi {
             val service = player.optString("player", "").trim()
             if (service.isEmpty()) continue
             val quality = player.optInt("res", 0).takeIf { it > 0 }?.toString()
-            val playerId = player.opt("online_id")
-                ?.toString()
-                ?.takeIf { it.matches(Regex("[0-9]{1,16}")) }
-            val languages = sequenceOf("audio", "sub")
-                .mapNotNull { key -> player.optString(key, "").trim().ifEmpty { null } }
-                .flatMap { it.split(',').asSequence() }
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .mapNotNull(::languageFromCode)
-                .distinct()
-                .toList()
-            sources.add(EpisodeSource(service, quality, languages, null, playerId))
+            val playerId = parseOnlineIdValue(player.opt("online_id"))
+            val audio = parseLanguageField(player, "audio")
+            val subtitles = parseLanguageField(player, "sub")
+            // Starsze pole `languages` pozostaje sumą obu list, w dotychczasowej kolejności.
+            val languages = (audio + subtitles).distinct()
+            sources.add(EpisodeSource(service, quality, languages, null, playerId, audio, subtitles))
         }
         return sources
+    }
+
+    /** Czyta pole `audio`/`sub` jako tekst z przecinkami albo tablicę kodów. */
+    private fun parseLanguageField(player: JSONObject, key: String): List<String> {
+        val parts = when (val value = player.opt(key)) {
+            is JSONArray -> buildList<String> {
+                for (index in 0 until value.length()) add(value.optString(index))
+            }
+            is String -> value.split(',')
+            is Number -> listOf(value.toString())
+            else -> emptyList()
+        }
+        return parts.map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .mapNotNull(::languageFromCode)
+            .distinct()
+    }
+
+    /**
+     * W starym układzie ID bywa dokładną liczbą albo JSON-em z `online_id`.
+     * Przy wielu różnych ID nie zgadujemy.
+     */
+    private fun parsePlayerId(row: Element): String? {
+        val elements = listOf(row) + row.select("[data-online-id], [data-episode]")
+        val attributes = elements.asSequence()
+            .flatMap { element ->
+                sequenceOf(element.attr("data-online-id"), element.attr("data-episode"))
+            }
+            .map { it.trim() }
+        return attributes.mapNotNull { parseOnlineIdValue(it) ?: parseOnlineIdFromJson(it) }
+            .distinct().singleOrNull()
+    }
+
+    private fun parseOnlineIdFromJson(raw: String): String? {
+        if (raw.isEmpty() || raw.matches(ONLINE_ID)) return null
+        return try {
+            parseOnlineIdValue(JSONObject(raw).opt("online_id"))
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun parseOnlineIdValue(value: Any?): String? = when (value) {
+        is Number -> value.toString().trim().takeIf { it.matches(ONLINE_ID) }
+        is String -> value.trim().takeIf { it.matches(ONLINE_ID) }
+        else -> null
     }
 
     internal fun languageFromCode(code: String): String? = when (code.lowercase(Locale.ROOT)) {
@@ -167,7 +227,9 @@ object EpisodeSourcesApi {
         val serviceColumn: Int,
         val qualityColumn: Int,
         val addedColumn: Int,
-        val watchColumn: Int
+        val watchColumn: Int,
+        val audioColumn: Int,
+        val subtitleColumn: Int
     )
 
     private fun normalize(value: String): String = Normalizer.normalize(value, Normalizer.Form.NFD)

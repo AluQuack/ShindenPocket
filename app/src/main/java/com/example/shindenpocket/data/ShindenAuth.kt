@@ -7,6 +7,9 @@ import android.util.Log
 import android.webkit.CookieManager as WebCookieManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.IOException
@@ -90,6 +93,8 @@ object ShindenAuth {
                 "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
     private val cookies = ShindenCookieManager()
+    private val sessionVersion = MutableStateFlow(0L)
+    internal val playbackSessionVersion = sessionVersion.asStateFlow()
 
     @Volatile private var cachedJwt: String? = null
     @Volatile private var cachedCookieUid: Int? = null
@@ -665,6 +670,7 @@ object ShindenAuth {
 
     // Wylogowanie usuwa cookies lokalnie, bez wywołania endpointu.
     fun clearLocalSession(context: Context) {
+        sessionVersion.update { it + 1 }
         invalidateV1Token()
         cookies.cookieStore.removeAll()
         SecureSessionStore.clear(context)

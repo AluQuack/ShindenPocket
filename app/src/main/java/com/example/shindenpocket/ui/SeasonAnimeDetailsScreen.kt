@@ -20,13 +20,6 @@ import com.example.shindenpocket.data.*
 import com.example.shindenpocket.ui.theme.PocketPalette
 import com.example.shindenpocket.ui.theme.PocketRadius
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
-
-private data class SeasonPlayback(
-    val episode: SeasonSeriesEpisode,
-    val sources: List<EpisodeSource>,
-    val selectedIndex: Int
-)
 
 /** Szczegóły serii katalogowej z odcinkami, źródłami i playerem biblioteki. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -39,25 +32,28 @@ internal fun SeasonAnimeDetailsScreen(
     offlineMode: Boolean,
     onBack: () -> Unit,
     onAnimeUpdated: ((Anime) -> Unit)? = null,
+    onPlaybackOpened: () -> Unit = {},
+    onWatchedChanged: () -> Unit = {},
     onRelatedClick: (SeasonAnime) -> Unit = {}
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var currentLibraryAnime by remember(anime.id, libraryAnime) { mutableStateOf(libraryAnime) }
+    val session by ShindenAuth.playbackSessionVersion.collectAsState()
+    var currentLibraryAnime by remember(anime.id, userId, session, libraryAnime) { mutableStateOf(libraryAnime) }
     var tab by remember(anime.id) { mutableIntStateOf(0) }
     var info by remember(anime.id) { mutableStateOf<SeasonSeriesInfo?>(null) }
-    var episodes by remember(anime.id) { mutableStateOf<List<SeasonSeriesEpisode>>(emptyList()) }
+    var episodes by remember(anime.id, userId, session) { mutableStateOf<List<SeasonSeriesEpisode>>(emptyList()) }
     var loading by remember(anime.id) { mutableStateOf(false) }
     var error by remember(anime.id) { mutableStateOf<String?>(null) }
     var revision by remember(anime.id) { mutableIntStateOf(0) }
-    var selectedEpisodeId by remember(anime.id) { mutableStateOf<Int?>(null) }
-    var playback by remember(anime.id) { mutableStateOf<SeasonPlayback?>(null) }
-    var switching by remember(anime.id) { mutableStateOf(false) }
-    var playerNotice by remember(anime.id) { mutableStateOf<String?>(null) }
+    var selectedEpisodeId by remember(anime.id, userId, session) { mutableStateOf<Int?>(null) }
+    val inLibrary = currentLibraryAnime?.isInUserLibrary == true
+    var tracked by remember(anime.id, userId, session, inLibrary, offlineMode) {
+        mutableStateOf<TrackedEpisodesResult?>(null)
+    }
     var filter by remember(anime.id) { mutableIntStateOf(0) }
     var sortDescending by remember(anime.id) { mutableStateOf(false) }
 
-    LaunchedEffect(anime.id, offlineMode, userId, revision) {
+    LaunchedEffect(anime.id, offlineMode, userId, session, revision) {
         if (offlineMode) {
             error = "Lista odcinków anime spoza biblioteki wymaga internetu."
             loading = false
@@ -80,6 +76,18 @@ internal fun SeasonAnimeDetailsScreen(
         }
     }
 
+    LaunchedEffect(anime.id, userId, session, inLibrary, offlineMode, tab, revision) {
+        val account = userId ?: return@LaunchedEffect
+        if (!inLibrary || offlineMode || tab != 1) return@LaunchedEffect
+        try {
+            tracked = ShindenEpisodesApi.fetchTrackedEpisodes(anime.id, account)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            tracked = null
+        }
+    }
+
     val ordered = remember(episodes) {
         episodes.sortedWith(compareBy({ it.number.toDoubleOrNull() ?: Double.MAX_VALUE }, { it.id }))
     }
@@ -97,43 +105,26 @@ internal fun SeasonAnimeDetailsScreen(
         if (sortDescending) filtered.asReversed() else filtered
     }
     val selectedEpisode = selectedEpisodeId?.let { id -> ordered.firstOrNull { it.id == id } }
-
-    fun openPlayer(episode: SeasonSeriesEpisode, sources: List<EpisodeSource>, index: Int) {
-        if (offlineMode || userId == null || sources.isEmpty() || episode.detailUrl == null) return
-        val safeIndex = index.coerceIn(0, sources.lastIndex)
-        playback = SeasonPlayback(episode, sources, safeIndex)
-        PlaybackPreferences.saveService(context, userId, anime.id, sources[safeIndex].service)
-        selectedEpisodeId = null
-        playerNotice = null
-    }
-
-    fun changeEpisode(direction: Int) {
-        val active = playback ?: return
-        val account = userId ?: return
-        if (switching || offlineMode) return
-        val pos = onlineEpisodes.indexOfFirst { it.id == active.episode.id }
-        val target = onlineEpisodes.getOrNull(pos + direction) ?: return
-        val url = target.detailUrl ?: return
-        switching = true
-        scope.launch {
-            try {
-                val sources = EpisodeSourcesApi.fetch(url, anime.id, target.id, account)
-                if (sources.isEmpty()) {
-                    playerNotice = "Brak źródeł dla odcinka ${target.number}."
-                } else {
-                    val preferred = PlaybackPreferences.preferredService(context, account, anime.id)
-                    val selected = sources.indexOfFirst { it.service.equals(preferred, ignoreCase = true) }
-                    openPlayer(target, sources, selected.coerceAtLeast(0))
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                playerNotice = "Nie udało się otworzyć kolejnego odcinka. Spróbuj ponownie."
-            } finally { switching = false }
+    val watchedById = remember(tracked) { tracked?.items.orEmpty().associate { it.episodeId to it.watched } }
+    val playable = remember(onlineEpisodes, watchedById) {
+        onlineEpisodes.mapNotNull { ep ->
+            ep.detailUrl?.let { PlaybackEpisode(ep.id, ep.title, ep.number, it, watchedById[ep.id]) }
         }
     }
+    val playback = rememberPlaybackController(
+        titleId = anime.id, title = anime.title, userId = userId, offline = offlineMode,
+        episodes = playable, canWriteWatched = inLibrary && tracked != null,
+        onOpened = onPlaybackOpened,
+        onWatchedResult = { fresh, confirmed ->
+            tracked = fresh
+            if (confirmed) {
+                currentLibraryAnime = currentLibraryAnime?.copy(watched = fresh.watched)
+                onWatchedChanged()
+            }
+        }
+    )
 
-    BackHandler(enabled = selectedEpisodeId != null && playback == null) {
+    BackHandler(enabled = selectedEpisodeId != null) {
         selectedEpisodeId = null
     }
 
@@ -297,7 +288,7 @@ internal fun SeasonAnimeDetailsScreen(
                         online = selectedEpisode.online,
                         airDate = selectedEpisode.airDate,
                         languages = selectedEpisode.languages,
-                        watched = null
+                        watched = watchedById[selectedEpisode.id]
                     )
                 }
                 if (userId == null || offlineMode) {
@@ -320,9 +311,13 @@ internal fun SeasonAnimeDetailsScreen(
                                     languageLabels = selectedEpisode.languages,
                                     detailUrl = selectedEpisode.detailUrl
                                 ),
-                                titleId = anime.id,
-                                userId = userId,
-                                onPlay = { sources, index -> openPlayer(selectedEpisode, sources, index) }
+                                controller = playback,
+                                onPlay = { sources, index ->
+                                    playable.firstOrNull { it.id == selectedEpisode.id }?.let {
+                                        playback.open(it, sources, index)
+                                        selectedEpisodeId = null
+                                    }
+                                }
                             )
                         }
                     } else {
@@ -360,7 +355,7 @@ internal fun SeasonAnimeDetailsScreen(
                             }
                         }
                     }
-                    item {
+                    if (!inLibrary) item {
                         Text(
                             "Oznaczanie obejrzenia będzie dostępne po dodaniu anime do Mojej listy.",
                             style = MaterialTheme.typography.labelSmall,
@@ -372,40 +367,5 @@ internal fun SeasonAnimeDetailsScreen(
         }
     }
 
-    val playing = playback
-    if (playing != null) {
-        val position = onlineEpisodes.indexOfFirst { it.id == playing.episode.id }
-        EpisodePlayerDialog(
-            source = playing.sources[playing.selectedIndex],
-            sourceIndex = playing.selectedIndex,
-            episodeUrl = playing.episode.detailUrl.orEmpty(),
-            episodeNumber = playing.episode.number,
-            userId = userId,
-            sources = playing.sources,
-            onSourceChange = { index ->
-                if (index in playing.sources.indices) {
-                    playback = playing.copy(selectedIndex = index)
-                    userId?.let { id ->
-                        PlaybackPreferences.saveService(context, id, anime.id, playing.sources[index].service)
-                    }
-                }
-            },
-            onPreviousEpisode = if (position > 0) ({ changeEpisode(-1) }) else null,
-            onNextEpisode = if (position >= 0 && position < onlineEpisodes.lastIndex) {
-                ({ changeEpisode(1) })
-            } else null,
-            movingEpisode = switching,
-            onDismiss = { playback = null }
-        )
-    }
-    if (playerNotice != null) {
-        AlertDialog(
-            onDismissRequest = { playerNotice = null },
-            title = { Text("Odtwarzacz") },
-            text = { Text(playerNotice.orEmpty()) },
-            confirmButton = {
-                TextButton(onClick = { playerNotice = null }) { Text("OK") }
-            }
-        )
-    }
+    PlaybackHost(playback)
 }

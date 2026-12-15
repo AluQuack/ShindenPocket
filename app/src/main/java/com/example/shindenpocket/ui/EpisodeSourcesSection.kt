@@ -20,7 +20,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -30,40 +29,38 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.shindenpocket.data.EpisodeSource
-import com.example.shindenpocket.data.PlaybackPreferences
-import com.example.shindenpocket.data.EpisodeSourcesApi
 import com.example.shindenpocket.data.TrackedEpisode
 import com.example.shindenpocket.ui.theme.PocketPalette
 import com.example.shindenpocket.ui.theme.PocketRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 
 /** Lista źródeł; cyklem życia odtwarzacza zarządza ekran szczegółów. */
 @Composable
 internal fun EpisodeSourcesSection(
     episode: TrackedEpisode,
-    titleId: Int,
-    userId: Int,
+    controller: PlaybackController,
     onPlay: (List<EpisodeSource>, Int) -> Unit
 ) {
-    val context = LocalContext.current
-    var reload by remember(episode.episodeId, userId) { mutableIntStateOf(0) }
-    var loading by remember(episode.episodeId, userId) { mutableStateOf(false) }
-    var sources by remember(episode.episodeId, userId) { mutableStateOf<List<EpisodeSource>?>(null) }
-    var error by remember(episode.episodeId, userId) { mutableStateOf<String?>(null) }
+    var reload by remember(episode.episodeId, controller) { mutableIntStateOf(0) }
+    var loading by remember(episode.episodeId, controller) { mutableStateOf(false) }
+    var sources by remember(episode.episodeId, episode.detailUrl, controller) { mutableStateOf<List<EpisodeSource>?>(null) }
+    var error by remember(episode.episodeId, controller) { mutableStateOf(false) }
 
-    LaunchedEffect(episode.episodeId, titleId, userId, episode.detailUrl, reload) {
-        val url = episode.detailUrl ?: return@LaunchedEffect
-        if (episode.hasOnlineVersion != true) return@LaunchedEffect
+    LaunchedEffect(episode.episodeId, episode.detailUrl, episode.hasOnlineVersion, controller, reload) {
+        val playable = episode.playbackEpisode() ?: return@LaunchedEffect
         loading = true
-        error = null
+        error = false
         try {
-            sources = EpisodeSourcesApi.fetch(url, titleId, episode.episodeId, userId)
+            sources = controller.sourcesFor(playable, force = reload > 0)
+        } catch (_: TimeoutCancellationException) {
+            error = true
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            error = e.message ?: "Nie udało się pobrać źródeł"
+        } catch (_: Exception) {
+            error = true
         } finally {
             loading = false
         }
@@ -149,7 +146,7 @@ internal fun EpisodeSourcesSection(
                             )
                         }
                     }
-                    if (error != null) {
+                    if (error) {
                         PocketMessage(
                             message = "Nie udało się pobrać źródeł odcinka. Sprawdź połączenie i spróbuj ponownie.",
                             type = PocketMessageType.ERROR,
@@ -160,17 +157,20 @@ internal fun EpisodeSourcesSection(
                     if (sources != null) {
                         val entries = sources.orEmpty()
                         if (entries.isEmpty()) {
-                            Text(
-                                "W tabeli Shindena nie ma aktualnie żadnych źródeł.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = PocketPalette.onSurfaceVariant
+                            PocketMessage(
+                                message = "Shinden nie udostępnia aktualnie żadnych źródeł.",
+                                type = PocketMessageType.ERROR,
+                                actionLabel = if (loading) null else "Odśwież",
+                                onAction = if (loading) null else ({ reload++ })
                             )
                         } else {
-                            val preferred = PlaybackPreferences.preferredService(context, userId, titleId)
-                            entries.forEachIndexed { index, source ->
+                            val preferred = controller.preferredHost()
+                            controller.sourceOrder(entries).forEach { index ->
+                                val source = entries[index]
                                 EpisodeSourceCard(
                                     source = source,
                                     preferred = preferred != null && source.service.equals(preferred, true),
+                                    enabled = !loading,
                                     onClick = { onPlay(entries, index) }
                                 )
                             }
@@ -188,12 +188,12 @@ internal fun EpisodeSourcesSection(
 }
 
 @Composable
-private fun EpisodeSourceCard(source: EpisodeSource, preferred: Boolean, onClick: () -> Unit) {
+private fun EpisodeSourceCard(source: EpisodeSource, preferred: Boolean, enabled: Boolean, onClick: () -> Unit) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 72.dp)
-            .clickable(role = Role.Button, onClick = onClick),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         shape = RoundedCornerShape(PocketRadius.control.dp),
         colors = CardDefaults.cardColors(
             containerColor = if (preferred) PocketPalette.primaryContainer.copy(alpha = 0.45f)
@@ -253,12 +253,17 @@ private fun EpisodeSourceCard(source: EpisodeSource, preferred: Boolean, onClick
                         }
                     }
                 }
-                if (source.languages.isNotEmpty()) {
+                val languageDetails = buildList {
+                    if (source.audioLanguages.isNotEmpty()) add("Audio: ${source.audioLanguages.joinToString()}")
+                    if (source.subtitleLanguages.isNotEmpty()) add("Napisy: ${source.subtitleLanguages.joinToString()}")
+                    if (isEmpty() && source.languages.isNotEmpty()) add(source.languages.joinToString(" · "))
+                }.joinToString(" · ")
+                if (languageDetails.isNotEmpty()) {
                     Text(
-                        source.languages.joinToString(" · "),
+                        languageDetails,
                         style = MaterialTheme.typography.labelSmall,
                         color = Color(0xFFD5CFE2),
-                        maxLines = 1
+                        maxLines = 3
                     )
                 }
                 source.addedAt?.let {

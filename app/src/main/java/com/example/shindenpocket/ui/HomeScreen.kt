@@ -411,6 +411,8 @@ internal fun ShindenPocketApp(
                     libraryAnime = allAnime.firstOrNull { it.id == seasonTarget.id },
                     offlineMode = offlineMode,
                     onBack = { closeDetails() },
+                    onPlaybackOpened = { recentPlaybackVersion++ },
+                    onWatchedChanged = { refreshKey++ },
                     onAnimeUpdated = { updated -> applyAnimeUpdate(updated) },
                     onRelatedClick = { entry -> openRelatedAnime(entry) }
                 )

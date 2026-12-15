@@ -90,8 +90,14 @@ fun LoginScreen(
     var askClose by remember(accountId) {
         mutableStateOf(accountId?.let { PlaybackPreferences.askOnClose(context, it) } ?: true)
     }
-    var compactDefault by remember(accountId) {
-        mutableStateOf(PlaybackPreferences.defaultCompact(context, accountId))
+    var qualityPreference by remember(accountId) {
+        mutableStateOf(accountId?.let { PlaybackPreferences.qualityPreference(context, it) } ?: "auto")
+    }
+    var audioLanguage by remember(accountId) {
+        mutableStateOf(accountId?.let { PlaybackPreferences.preferredAudioLanguage(context, it) })
+    }
+    var subtitleLanguage by remember(accountId) {
+        mutableStateOf(accountId?.let { PlaybackPreferences.preferredSubtitleLanguage(context, it) })
     }
     var monitoringEnabled by remember(accountId) {
         mutableStateOf(accountId != null && EpisodeBackgroundScheduler.isEnabledFor(context, accountId))
@@ -496,9 +502,14 @@ fun LoginScreen(
                             )
                             HorizontalDivider(color = scheme.outlineVariant)
                             Text("Preferowany serwis wideo", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = PocketPalette.primarySoft)
+                            Text(
+                                "Serwis jest zapamiętywany po potwierdzonym odtworzeniu.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant
+                            )
                             listOf(
-                                "anime" to "Zapamiętany dla danego anime",
-                                "global" to "Ostatni wybrany serwis",
+                                "anime" to "Działający serwis dla danego anime",
+                                "global" to "Ostatnio działający serwis",
                                 "first" to "Pierwsze dostępne źródło"
                             ).forEach { (mode, title) ->
                                 val updateMode = {
@@ -515,6 +526,53 @@ fun LoginScreen(
                                 }
                             }
                             HorizontalDivider(color = scheme.outlineVariant)
+                            Text("Jakość źródła", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = PocketPalette.primarySoft)
+                            Text(
+                                "Auto: potwierdzony serwis, potem wyższa jakość. Dowolna: bez preferencji jakości.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = scheme.onSurfaceVariant
+                            )
+                            PlaybackPreferences.QUALITY_VALUES.forEach { value ->
+                                val selected = qualityPreference == value
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp)
+                                        .selectable(selected = selected, role = Role.RadioButton, onClick = {
+                                            qualityPreference = value
+                                            PlaybackPreferences.setQualityPreference(
+                                                context, loggedInUser.userId, value
+                                            )
+                                        }),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    RadioButton(selected = selected, onClick = null)
+                                    Text(
+                                        qualityPreferenceLabel(value),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                            PreferenceChoiceRow(
+                                title = "Preferowany język audio",
+                                value = audioLanguage,
+                                onSelect = { language ->
+                                    audioLanguage = language
+                                    PlaybackPreferences.setPreferredAudioLanguage(
+                                        context, loggedInUser.userId, language
+                                    )
+                                }
+                            )
+                            PreferenceChoiceRow(
+                                title = "Preferowany język napisów",
+                                value = subtitleLanguage,
+                                onSelect = { language ->
+                                    subtitleLanguage = language
+                                    PlaybackPreferences.setPreferredSubtitleLanguage(
+                                        context, loggedInUser.userId, language
+                                    )
+                                }
+                            )
+                            HorizontalDivider(color = scheme.outlineVariant)
                             PreferenceSwitchRow(
                                 title = "Pytaj o obejrzenie przy następnym odcinku",
                                 checked = askNext,
@@ -529,14 +587,6 @@ fun LoginScreen(
                                 onChange = {
                                     askClose = it
                                     PlaybackPreferences.setAskOnClose(context, loggedInUser.userId, it)
-                                }
-                            )
-                            PreferenceSwitchRow(
-                                title = "Domyślnie pokazuj sam odtwarzacz",
-                                checked = compactDefault,
-                                onChange = {
-                                    compactDefault = it
-                                    PlaybackPreferences.setDefaultCompact(context, loggedInUser.userId, it)
                                 }
                             )
                         }
@@ -788,6 +838,67 @@ private fun AccountMenuRow(
             color = PocketPalette.onSurfaceVariant,
             style = MaterialTheme.typography.titleLarge
         )
+    }
+}
+
+private fun qualityPreferenceLabel(value: String): String = when (value) {
+    "highest" -> "Najwyższa"
+    "1080" -> "1080p"
+    "720" -> "720p"
+    "480" -> "480p"
+    "any" -> "Dowolna"
+    else -> "Auto"
+}
+
+@Composable
+private fun PreferenceChoiceRow(
+    title: String,
+    value: String?,
+    onSelect: (String?) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .clickable { expanded = true },
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            Text(
+                text = value ?: "Dowolny",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.SemiBold,
+                color = PocketPalette.primarySoft
+            )
+            Text(" ▾", style = MaterialTheme.typography.bodySmall, color = PocketPalette.onSurfaceVariant)
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.widthIn(min = 200.dp)
+        ) {
+            DropdownMenuItem(
+                text = { Text(if (value == null) "✓ Dowolny" else "Dowolny", style = MaterialTheme.typography.bodySmall) },
+                onClick = {
+                    expanded = false
+                    onSelect(null)
+                }
+            )
+            PlaybackPreferences.LANGUAGE_VALUES.forEach { language ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            (if (language == value) "✓ " else "") + language,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelect(language)
+                    }
+                )
+            }
+        }
     }
 }
 

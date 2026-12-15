@@ -1,6 +1,8 @@
 package com.example.shindenpocket.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
 import java.io.IOException
@@ -24,10 +26,18 @@ object ShindenWatchedApi {
         userId: Int,
         episodeId: Int,
         wasWatched: Boolean,
-        wantWatched: Boolean
+        wantWatched: Boolean,
+        session: Long = ShindenAuth.playbackSessionVersion.value
     ): WriteResult = withContext(Dispatchers.IO) {
         require(titleId > 0 && userId > 0 && episodeId > 0) { "Nieprawidlowe ID" }
+        val checkSession: () -> Unit = {
+            ensureActive()
+            if (session != ShindenAuth.playbackSessionVersion.value) {
+                throw CancellationException("Shinden session changed")
+            }
+        }
 
+        checkSession()
         val page = readEpisodesPage(titleId)
         val html = page.html
         val doc = Jsoup.parse(html)
@@ -86,7 +96,8 @@ object ShindenWatchedApi {
             newValue,
             auth,
             userId,
-            titleId
+            titleId,
+            checkSession
         )
         WriteResult(changed = true)
     }
@@ -153,7 +164,8 @@ object ShindenWatchedApi {
         episodes: String,
         auth: String,
         userId: Int,
-        titleId: Int
+        titleId: Int,
+        checkActive: () -> Unit
     ) {
         // Kolejność pól musi odpowiadać skryptowi `lista-obejrzane.js`.
         val form = "auth=" + URLEncoder.encode(auth, "UTF-8") +
@@ -180,6 +192,7 @@ object ShindenWatchedApi {
                 connection.setRequestProperty("X-Requested-With", "XMLHttpRequest")
                 connection.setRequestProperty("Referer", referrer.toString())
                 connection.setRequestProperty("User-Agent", BROWSER_UA)
+                checkActive()
                 connection.outputStream.use { it.write(form.toByteArray(Charsets.UTF_8)) }
                 when (val status = connection.responseCode) {
                     in 200..299 -> {

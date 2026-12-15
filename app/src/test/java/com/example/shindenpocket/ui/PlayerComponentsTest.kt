@@ -17,6 +17,9 @@ class PlayerComponentsTest {
         assertTrue(isAdHost("sub.a.b.exoclick.com"))
         assertTrue(isAdHost("www.aqpkokeeyyncfl.com"))
         assertTrue(isAdHost("aqpkokeeyyncfl.com"))
+        assertTrue(isAdHost("www.laybiaxaway.com"))
+        assertTrue(isAdHost("hkgcizurkf.com"))
+        assertFalse(isAdHost("streamcash.to"))
 
         assertFalse(isAdHost(""))
         assertFalse(isAdHost("shinden.pl"))
